@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; media-src 'self' blob: mediastream:; worker-src 'self' blob:; connect-src 'self';">
+  <title>Fan Pulse</title>
+  <link rel="stylesheet" href="dist/styles.css">
+</head>
+<body>
+  <header class="strip">
+    <div class="brand"><span class="beat" aria-hidden="true"></span>Fan Pulse</div>
+    <nav class="tabs" role="tablist">
+      <button role="tab" data-view="live" aria-selected="true">Game night</button>
+      <button role="tab" data-view="replay" aria-selected="false">Replay</button>
+    </nav>
+    <div class="board" id="board" aria-live="polite">
+      <span class="board-empty">Pick a game</span>
+    </div>
+  </header>
+
+  <!-- ===== Game night ===== -->
+  <main id="view-live" class="view live">
+    <section class="readout">
+      <div class="readout-label">Pulse <small>beats / min</small></div>
+      <div class="bpm idle"><span id="bpm">--</span><i id="bpm-dot" class="dot" aria-hidden="true"></i></div>
+      <div class="delta" id="delta">Settling in. Give it a minute to learn your normal.</div>
+      <div class="sub">
+        <div><span class="k">Breathing</span><span id="breath" class="v">--</span><span class="u">/min</span></div>
+        <div><span class="k">Signal</span><span id="signal" class="v small">Camera off</span></div>
+      </div>
+      <video id="preview" autoplay muted playsinline></video>
+    </section>
+
+    <section class="trace">
+      <div class="trace-head">
+        <h2>Last 15 minutes</h2>
+        <span id="session-clock" class="muted">Not recording</span>
+      </div>
+      <div class="chart-box"><canvas id="live-chart"></canvas></div>
+      <h2 class="feed-title">On the floor <small class="muted">ESPN feed, runs a little behind TV</small></h2>
+      <ol id="feed" class="feed"><li class="muted">Plays show up here once a game is picked.</li></ol>
+    </section>
+
+    <footer class="controls">
+      <label class="pick">
+        <span>Game</span>
+        <select id="game-select"><option value="">Loading games...</option></select>
+      </label>
+      <button id="btn-start" class="go">Start watching</button>
+      <button id="btn-tip" class="sync" disabled title="Shortcut: T">Tip-off! <kbd>T</kbd></button>
+      <button id="btn-mark" class="mark" disabled title="Shortcut: Space">That one got me <kbd>Space</kbd></button>
+      <span id="error" class="error" role="alert" hidden></span>
+    </footer>
+  </main>
+
+  <!-- ===== Replay ===== -->
+  <main id="view-replay" class="view replay" hidden>
+    <aside class="sessions">
+      <h2>Your games</h2>
+      <ul id="session-list"><li class="muted">No games recorded yet.</li></ul>
+      <p class="muted tiny" id="data-folder"></p>
+    </aside>
+    <section class="breakdown" id="breakdown">
+      <div class="empty-state">
+        <p>Record a game on Game night, then come back here to see which plays got you.</p>
+      </div>
+    </section>
+  </main>
+
+  <!-- ===== Consent ===== -->
+  <div class="consent" id="consent" hidden>
+    <div class="consent-body" role="dialog" aria-labelledby="consent-title">
+      <h1 id="consent-title">Before the camera turns on</h1>
+      <p>Fan Pulse uses your webcam to estimate your pulse and breathing while you watch a game. Here is exactly what happens with that:</p>
+      <ul>
+        <li><b>Video never leaves this computer and is never saved.</b> Frames are processed on-device by the Presage SmartSpectra SDK and thrown away.</li>
+        <li><b>What gets saved:</b> the numbers (pulse, breathing, timestamps) and the moments you mark, as a file in your own app data folder. Delete any game from the Replay tab whenever you want.</li>
+        <li><b>What goes online:</b> the SDK checks your Presage API key with Presage's servers. Fan Pulse turns the SDK's usage telemetry off. Game scores and play-by-play come from ESPN's public scoreboard.</li>
+        <li><b>Camera only, no microphone.</b> The camera runs only while you are on "Start watching", and only point it at someone who has agreed.</li>
+        <li><b>For fun, not medical.</b> These are camera-based estimates. Don't use them to make any health decision.</li>
+      </ul>
+      <div class="consent-actions">
+        <button id="consent-yes" class="go">Got it, let's watch</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="dist/renderer.bundle.js"></script>
+</body>
+</html>

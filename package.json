@@ -1,0 +1,23 @@
+{
+  "name": "fan-pulse",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Watch a college basketball game while your laptop camera reads your pulse and breathing, then see which plays got you.",
+  "main": "main.js",
+  "license": "MIT",
+  "scripts": {
+    "build": "esbuild src/styles.css --bundle --outfile=dist/styles.css --loader:.woff2=file --loader:.woff=file --log-level=warning && esbuild src/renderer.js --bundle --outfile=dist/renderer.bundle.js --platform=browser --format=iife --log-level=warning && esbuild src/preload.js --bundle --outfile=dist/preload.js --platform=node --external:electron --log-level=warning",
+    "start": "npm run build && electron .",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "@smartspectra/node-sdk": "3.5.0",
+    "chart.js": "^4.5.0",
+    "@fontsource/barlow": "^5.3.1",
+    "@fontsource/barlow-condensed": "^5.3.1"
+  },
+  "devDependencies": {
+    "electron": "43.8.1",
+    "esbuild": "^0.25.0"
+  }
+}
