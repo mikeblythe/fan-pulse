@@ -23,6 +23,7 @@ const state = {
   fanTeamId: ARKANSAS,
   summary: null,
   sdk: null,
+  hostStream: null,        // a camera we opened ourselves (picked from the list)
   session: null,           // the game being recorded
   tsOffsetMs: null,        // SDK microsecond clock -> wall clock
   lastPulse: null,
@@ -188,7 +189,7 @@ function updateLive() {
   liveChart.update('none');
 
   const fresh = now - state.lastPulseAt < 6000 && state.lastPulse != null;
-  $('bpm').textContent = fresh ? Math.round(state.lastPulse) : '--';
+  $('bpm').textContent = !fresh ? '--' : state.lastPulse > A.PULSE_RELIABLE_MAX ? `${A.PULSE_RELIABLE_MAX}+` : Math.round(state.lastPulse);
   $('bpm').parentElement.classList.toggle('idle', !fresh);
   const dot = $('bpm-dot');
   dot.classList.toggle('on', fresh);
@@ -207,6 +208,35 @@ function updateLive() {
       : d <= -4 ? `<b>${d}</b> below your normal. Calm stretch.`
       : `<b>${d >= 0 ? '+' : ''}${d}</b> right around your normal (${Math.round(base)}).`;
   }
+}
+
+// ---------------------------------------------------------------- cameras
+// Any camera the OS sees shows up here, including a phone running a
+// webcam app over Wi-Fi (it appears as a normal video device).
+async function loadCameras() {
+  const sel = $('camera-select');
+  let cams = [];
+  try { cams = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput'); } catch { /* no devices */ }
+  const saved = localStorage.getItem('fp.camera') || '';
+  sel.innerHTML = '<option value="">Default camera</option>' +
+    cams.map((c, i) => `<option value="${esc(c.deviceId)}">${esc(c.label || `Camera ${i + 1}`)}</option>`).join('');
+  sel.value = cams.some((c) => c.deviceId === saved) ? saved : '';
+}
+$('camera-select').addEventListener('change', (e) => localStorage.setItem('fp.camera', e.target.value));
+navigator.mediaDevices.addEventListener('devicechange', loadCameras);
+
+async function openPickedCamera() {
+  const id = $('camera-select').value;
+  if (!id) return null;
+  return navigator.mediaDevices.getUserMedia({
+    audio: false,
+    video: { deviceId: { exact: id }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } },
+  });
+}
+
+function releaseHostStream() {
+  for (const t of state.hostStream?.getTracks() || []) t.stop();
+  state.hostStream = null;
 }
 
 // ---------------------------------------------------------------- recording
@@ -283,12 +313,18 @@ async function start() {
   try {
     state.sdk = buildSdk();
     setSignal('Starting camera...', 'warn');
+    state.hostStream = await openPickedCamera();
+    if (state.hostStream) {
+      state.sdk.useMediaStream(state.hostStream);
+      const v = $('preview'); v.srcObject = state.hostStream; v.play().catch(() => {});
+    }
     await state.sdk.start();
   } catch (e) {
     showError(`Could not start: ${e.message}`);
     state.session = null;
     try { state.sdk?.destroy(); } catch { /* already gone */ }
     state.sdk = null;
+    releaseHostStream();
     btn.disabled = false;
     setSignal('Camera off');
     return;
@@ -301,6 +337,8 @@ async function start() {
   $('btn-tip').innerHTML = 'Tip-off! <kbd>T</kbd>';
   $('btn-mark').disabled = false;
   $('game-select').disabled = true;
+  $('camera-select').disabled = true;
+  loadCameras().then(() => { $('camera-select').disabled = true; }); // labels appear once camera access is granted
   state.timers.push(setInterval(updateLive, 1000));
   state.timers.push(setInterval(() => saveSession(), 15000));
 }
@@ -312,6 +350,7 @@ async function stop() {
   try { await state.sdk?.stop(); } catch { /* ignore */ }
   try { state.sdk?.destroy(); } catch { /* ignore */ }
   state.sdk = null;
+  releaseHostStream();
   $('preview').srcObject = null;
   const s = state.session;
   s.endedAt = new Date().toISOString();
@@ -323,6 +362,7 @@ async function stop() {
   $('btn-tip').disabled = true;
   $('btn-mark').disabled = true;
   $('game-select').disabled = false;
+  $('camera-select').disabled = false;
   $('session-clock').textContent = 'Not recording';
   $('bpm').textContent = '--';
   $('bpm-dot').classList.remove('on');
@@ -422,7 +462,7 @@ function renderReplay() {
     </div>
     <div class="stats">
       ${stat('Average', n(r.stats.avg), ' bpm')}
-      ${stat('Peak', n(r.stats.peak), ' bpm')}
+      ${stat('Peak', r.stats.overRange ? `${A.PULSE_RELIABLE_MAX}+` : n(r.stats.peak), ' bpm')}
       ${stat('Lowest', n(r.stats.low), ' bpm')}
       ${stat('Watched', n(r.stats.minutes), ' min')}
       ${stat('Moments marked', session.marks?.length || 0)}
@@ -437,6 +477,7 @@ function renderReplay() {
     ${momentsHtml(r)}
     ${r.marks.length ? `<h2 class="section-title">Moments you marked</h2>${marksHtml(r)}` : ''}
     ${r.calm ? `<p class="muted">Calmest five minutes: around ${esc(gameClockAt(r, r.calm.from))}, averaging ${Math.round(r.calm.avg)} bpm.</p>` : ''}
+    ${r.stats.overRange ? `<p class="muted">You went past ${A.PULSE_RELIABLE_MAX} bpm at least once. That's the top of the range the camera model is rated for, so anything above it shows as ${A.PULSE_RELIABLE_MAX}+ instead of a number it can't stand behind.</p>` : ''}
     <p class="muted tiny">Camera-based estimates for fun. Not a medical device.</p>`;
 
   drawFullChart(r);
@@ -482,7 +523,7 @@ function momentsHtml(r) {
   return `<ol class="moments">${r.spikes.map((s, i) => `
     <li>
       <div class="rank">${i + 1}</div>
-      <div class="jump">+${Math.round(s.rise)}<small>bpm over your normal, peaked at ${Math.round(s.pulse)}</small></div>
+      <div class="jump">+${Math.round(s.rise)}${s.capped ? '+' : ''}<small>${s.capped ? `bpm over your normal, went past ${A.PULSE_RELIABLE_MAX}` : `bpm over your normal, peaked at ${Math.round(s.pulse)}`}</small></div>
       <div>
         <div class="play ${s.headline?.forFan === false ? 'opp' : ''}">${esc(s.headline ? s.headline.text : 'Something off the play-by-play (a replay, a timeout, the couch?)')}</div>
         ${s.context.length ? `<div class="ctx">Right around: ${s.context.map((c) => esc(c.text)).join('  /  ')}</div>` : ''}
@@ -537,6 +578,14 @@ const markerPlugin = {
       ctx.beginPath(); ctx.moveTo(px, a.top + 18); ctx.lineTo(px, a.bottom); ctx.stroke();
       ctx.fillStyle = '#f0b43c';
       ctx.beginPath(); ctx.moveTo(px, a.top + 18); ctx.lineTo(px + 9, a.top + 22); ctx.lineTo(px, a.top + 26); ctx.fill();
+    }
+    // the top of the model's rated range, only when you got there
+    if (r.stats.overRange) {
+      const py = chart.scales.y.getPixelForValue(A.PULSE_RELIABLE_MAX);
+      ctx.strokeStyle = '#f0b43c'; ctx.setLineDash([6, 5]); ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(a.left, py); ctx.lineTo(a.right, py); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = '#f0b43c'; ctx.font = '500 12px "Barlow Condensed"'; ctx.textAlign = 'right';
+      ctx.fillText(`${A.PULSE_RELIABLE_MAX}+ ABOVE THIS LINE`, a.right - 4, py - 5); ctx.textAlign = 'start';
     }
     // numbered spikes
     r.spikes.forEach((s, i) => {
@@ -603,6 +652,7 @@ $('consent-yes').addEventListener('click', async () => {
   state.config = await fp.config();
   if (!state.config.consent) $('consent').hidden = false;
   if (!state.config.hasKey) showError('No API key yet. Put SMARTSPECTRA_API_KEY in the .env file (see README), then restart.');
+  await loadCameras();
   await loadGames();
   // Live score + feed: every 15s during a game, every minute otherwise.
   let tick = 0;

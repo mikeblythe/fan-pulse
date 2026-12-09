@@ -2,7 +2,11 @@
 // Turns raw camera readings + ESPN play-by-play into "the plays that got you".
 'use strict';
 
-const PULSE_MIN = 35;
+// SmartSpectra's pulse model card lists 40-110 bpm as its valid range.
+// Below 40 is dropped as noise. Above 110 is kept but capped at 110 and flagged,
+// because the model can't vouch for the exact number up there. 220+ is junk.
+const PULSE_MIN = 40;
+const PULSE_RELIABLE_MAX = 110;
 const PULSE_MAX = 220;
 
 function median(values) {
@@ -19,17 +23,21 @@ function mean(values) {
 // samples: [[tMs, pulse|null, pulseConfidence|null, breathing|null], ...]
 // Returns evenly spaced buckets with a light centered moving average.
 function toSeries(samples, stepMs = 2000, smoothBuckets = 5) {
-  const out = { stepMs, t: [], pulse: [], breath: [] };
+  const out = { stepMs, t: [], pulse: [], breath: [], over: [] };
   if (!samples || !samples.length) return out;
   const first = Math.floor(samples[0][0] / stepMs);
   const last = Math.floor(samples[samples.length - 1][0] / stepMs);
   const n = last - first + 1;
   const pSum = new Float64Array(n), pCnt = new Uint32Array(n);
   const bSum = new Float64Array(n), bCnt = new Uint32Array(n);
+  const over = new Uint8Array(n);
   for (const [t, p, , b] of samples) {
     const i = Math.floor(t / stepMs) - first;
     if (i < 0 || i >= n) continue;
-    if (typeof p === 'number' && p >= PULSE_MIN && p <= PULSE_MAX) { pSum[i] += p; pCnt[i]++; }
+    if (typeof p === 'number' && p >= PULSE_MIN && p <= PULSE_MAX) {
+      if (p > PULSE_RELIABLE_MAX) over[i] = 1;
+      pSum[i] += Math.min(p, PULSE_RELIABLE_MAX); pCnt[i]++;
+    }
     if (typeof b === 'number' && b > 0 && b < 80) { bSum[i] += b; bCnt[i]++; }
   }
   const rawP = [], rawB = [];
@@ -37,6 +45,7 @@ function toSeries(samples, stepMs = 2000, smoothBuckets = 5) {
     out.t.push((first + i) * stepMs);
     rawP.push(pCnt[i] ? pSum[i] / pCnt[i] : null);
     rawB.push(bCnt[i] ? bSum[i] / bCnt[i] : null);
+    out.over.push(over[i] === 1);
   }
   const half = smoothBuckets >> 1;
   const smooth = (arr) => arr.map((v, i) => {
@@ -81,7 +90,11 @@ function findSpikes(series, { top = 5, minRise = 4, minGapMs = 90000, peakRadius
     for (let k = Math.max(0, i - radius); k <= Math.min(n - 1, i + radius); k++) {
       if (k !== i && rise[k] != null && (rise[k] > rise[i] || (rise[k] === rise[i] && k < i))) { isPeak = false; break; }
     }
-    if (isPeak) candidates.push({ i, t: series.t[i], pulse: series.pulse[i], baseline: base[i], rise: rise[i] });
+    if (isPeak) {
+      let capped = false;
+      for (let k = Math.max(0, i - radius); k <= Math.min(n - 1, i + radius); k++) if (series.over[k]) { capped = true; break; }
+      candidates.push({ i, t: series.t[i], pulse: series.pulse[i], baseline: base[i], rise: rise[i], capped });
+    }
   }
   candidates.sort((a, b) => b.rise - a.rise);
   const picked = [];
@@ -188,9 +201,13 @@ function analyze(session, summary, { adjustMs = 0 } = {}) {
   const gameFrom = plays.length ? plays[0].tv : null;
   const gameTo = plays.length ? plays[plays.length - 1].tv : null;
   const inGame = [];
+  let overRange = false;
   for (let i = 0; i < series.t.length; i++) {
     if (series.pulse[i] == null) continue;
-    if (gameFrom == null || (series.t[i] >= gameFrom && series.t[i] <= gameTo)) inGame.push(series.pulse[i]);
+    if (gameFrom == null || (series.t[i] >= gameFrom && series.t[i] <= gameTo)) {
+      inGame.push(series.pulse[i]);
+      if (series.over[i]) overRange = true;
+    }
   }
 
   const spikes = findSpikes(series).map((sp) => {
@@ -221,11 +238,13 @@ function analyze(session, summary, { adjustMs = 0 } = {}) {
       peak: inGame.length ? Math.max(...inGame) : null,
       low: inGame.length ? Math.min(...inGame) : null,
       minutes: inGame.length * series.stepMs / 60000,
+      overRange, // true if you went past 110 at some point, so "peak" means 110+
     },
   };
 }
 
 module.exports = {
+  PULSE_MIN, PULSE_RELIABLE_MAX, PULSE_MAX,
   median, mean, toSeries, baselineAt, findSpikes,
   normalizePlays, gameStartWall, tvDelayFromTipoff, scorePlay, playsForMoment, scoreLine, analyze,
 };

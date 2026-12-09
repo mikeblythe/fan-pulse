@@ -12,6 +12,7 @@ Built for the Presage SmartSpectra SDK Challenge.
 - Big live pulse readout with a beat indicator, breathing rate, and how far you are above or below your own normal for this game
 - Rolling 15-minute pulse chart
 - Live score and play feed for the game you picked
+- Camera picker: any camera the OS sees, including a phone running a webcam app over Wi-Fi
 - **Tip-off!** button (or `T`): tap it when you see the opening tip on your screen. Your TV or stream runs behind real time, and this one tap is how Fan Pulse learns by how much.
 - **That one got me** button (or `Space`): mark a moment yourself
 
@@ -23,7 +24,7 @@ Built for the Presage SmartSpectra SDK Challenge.
 
 ## How the matching works
 
-1. Readings come off the SDK as timestamped pulse and breathing values. They get bucketed every 2 seconds and lightly smoothed.
+1. Readings come off the SDK as timestamped pulse and breathing values. They get bucketed every 2 seconds and lightly smoothed. SmartSpectra's pulse model is rated for 40 to 110 bpm, so readings under 40 are dropped, and readings over 110 are capped and shown as "110+" instead of a number the model can't stand behind.
 2. Your "normal" at any moment is the median of the previous 3 minutes, skipping the most recent 20 seconds so a spike can't raise its own bar.
 3. A spike is a local peak at least 4 bpm over that normal. Peaks closer than 90 seconds count as one moment.
 4. Every ESPN play carries a real-world timestamp. Fan Pulse shifts those by your TV delay (from the tip-off tap) to get "when you saw it."
@@ -48,6 +49,16 @@ npm start
 ```
 
 `npm test` runs the analysis tests. No camera or key needed.
+
+## Watching from the couch (phone as camera)
+
+The camera has to see one face, fairly close and evenly lit. A wide security camera across the room won't work. A phone on a small stand on the coffee table, 3 to 6 feet away and facing you, works well:
+
+1. Install a phone-as-webcam app that shows up as a regular video device on your computer (DroidCam and Iriun are common ones), and connect it over Wi-Fi.
+2. In Fan Pulse, pick the phone in the **Camera** dropdown before you hit Start. The choice is remembered.
+3. Keep a lamp on. If the TV is the main light on your face, its flicker hurts the reading.
+
+The SDK measures exactly one face per camera. If a second person leans into frame, it pauses until there's one face again.
 
 ## Using it on game night
 
@@ -82,5 +93,7 @@ test/              node:test suite for the analysis
 ## Known limits
 
 - Heart rate is estimated from video, so motion, low light, and turning away all cost signal. The signal indicator shows when the SDK is locked on.
+- The pulse model is rated for 40 to 110 bpm. A really tense finish can go past that, and Fan Pulse shows those moments as 110+.
+- One person per camera, per the SDK.
 - ESPN timestamps are close but not exact. The tip-off tap plus the nudge slider usually line things up within a few seconds.
 - Men's college basketball only for now. The ESPN endpoints for other sports have the same shape, so football is a small step away.

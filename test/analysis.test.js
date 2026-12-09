@@ -53,10 +53,27 @@ test('median and mean', () => {
 });
 
 test('toSeries buckets readings and drops impossible values', () => {
-  const s = A.toSeries([[0, 70, 1, 12], [500, 74, 1, 12], [2000, 400, 1, 12], [4000, 80, 1, 12]], 2000, 1);
-  assert.deepEqual(s.t, [0, 2000, 4000]);
-  assert.deepEqual(s.pulse, [72, null, 80]);
-  assert.deepEqual(s.breath, [12, 12, 12]);
+  const s = A.toSeries([[0, 70, 1, 12], [500, 74, 1, 12], [2000, 400, 1, 12], [4000, 80, 1, 12], [6000, 38, 1, 12]], 2000, 1);
+  assert.deepEqual(s.t, [0, 2000, 4000, 6000]);
+  assert.deepEqual(s.pulse, [72, null, 80, null], 'over 220 and under 40 are dropped');
+  assert.deepEqual(s.breath, [12, 12, 12, 12]);
+});
+
+test('readings over 110 are capped and flagged, not trusted', () => {
+  const s = A.toSeries([[0, 100, 1, null], [2000, 128, 1, null]], 2000, 1);
+  assert.deepEqual(s.pulse, [100, 110]);
+  assert.deepEqual(s.over, [false, true]);
+});
+
+test('a spike that ran past 110 is marked capped', () => {
+  const samples = [];
+  for (let t = 0; t < 600000; t += 1000) samples.push([t, Math.abs(t - 400000) < 10000 ? 125 : 80, 1, null]);
+  const r = A.analyze({ samples, marks: [], game: {} }, null);
+  assert.equal(r.spikes.length, 1);
+  assert.equal(r.spikes[0].capped, true);
+  assert.equal(r.spikes[0].pulse, 110);
+  assert.equal(r.stats.overRange, true);
+  assert.equal(r.stats.peak, 110);
 });
 
 test('tvDelayFromTipoff measures broadcast delay from the opening tip', () => {
@@ -109,6 +126,8 @@ test('analyze ties the biggest spike to the dunk end to end', () => {
   assert.match(r.marks[0].headline.text, /Dunk/);
   assert.ok(r.stats.avg > 70 && r.stats.avg < 75);
   assert.ok(r.calm && r.calm.avg < 74);
+  assert.equal(r.spikes[0].capped, false);
+  assert.equal(r.stats.overRange, false);
 });
 
 test('analyze still works with no play-by-play (vitals only)', () => {

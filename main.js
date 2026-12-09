@@ -162,6 +162,9 @@ app.whenReady().then(() => {
     const types = (details && details.mediaTypes) || [];
     callback(permission === 'media' && types.length === 1 && types[0] === 'video' && url.startsWith('file://'));
   });
+  // Lets the page list camera names (enumerateDevices) for the camera picker.
+  session.defaultSession.setPermissionCheckHandler((_wc, permission, origin) =>
+    permission === 'media' && String(origin || '').startsWith('file://'));
   registerIpc();
   createWindow();
 });

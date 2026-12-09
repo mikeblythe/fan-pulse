@@ -49,7 +49,7 @@ function drawCard(canvas, { session, summary, result: r, gameClockAt }) {
   for (let i = stats.length - 1; i >= 0; i--) {
     const [k, v] = stats[i];
     ctx.fillStyle = i === 1 ? C.hot : C.text; ctx.font = '700 58px "Barlow Condensed"';
-    ctx.fillText(v == null ? '--' : String(Math.round(v)), sx, 112);
+    ctx.fillText(v == null ? '--' : (k === 'PEAK' && r.stats.overRange) ? '110+' : String(Math.round(v)), sx, 112);
     ctx.fillStyle = C.muted; ctx.font = '500 18px "Barlow Condensed"';
     ctx.fillText(k, sx, 140);
     sx -= 130;
@@ -105,7 +105,7 @@ function drawCard(canvas, { session, summary, result: r, gameClockAt }) {
     ctx.fillStyle = C.hot; ctx.font = '700 40px "Barlow Condensed"';
     ctx.fillText(String(i + 1), x, y + 46);
     ctx.fillStyle = C.text; ctx.font = '700 30px "Barlow Condensed"';
-    ctx.fillText(`+${Math.round(s.rise)} BPM`, x + 34, y + 44);
+    ctx.fillText(s.capped ? 'PAST 110 BPM' : `+${Math.round(s.rise)} BPM`, x + 34, y + 44);
     ctx.fillStyle = C.muted; ctx.font = '500 17px "Barlow Condensed"';
     ctx.fillText(`${gameClockAt(s.t).toUpperCase()}${s.score ? `   ${session.game?.fanAbbr || ''} ${s.score}` : ''}`, x, y + 74);
     ctx.fillStyle = C.text; ctx.font = '500 19px "Barlow"';
