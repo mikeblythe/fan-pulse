@@ -88,6 +88,7 @@ The SDK measures exactly one face per camera. If a second person leans into fram
 ## Consent and data handling
 
 - **Consent:** Fan Pulse shows a plain-language consent screen before the camera can start. The camera runs only while you are on "Start watching." The app asks the OS for video only and never requests the microphone. It's meant to be pointed at yourself, or at someone who has agreed to it. It does nothing covert.
+- **Adults only (18+):** Presage's Terms of Service don't allow the SmartSpectra SDK to be used with anyone under 18, so Fan Pulse is for adults only. The consent screen says so, and kids should stay out of frame while it's reading.
 - **Video:** frames are processed on-device by the SmartSpectra SDK. Fan Pulse never saves or uploads video.
 - **What is stored:** for each game, one JSON file in your app data folder (`~/.config/fan-pulse/sessions/` on Linux) holding timestamps, pulse, pulse confidence, breathing rate, your start tap, your marks, the sport, and the game id. The path is shown in the Replay tab.
 - **Retention and deletion:** files stay until you delete them. **Delete this game** in the Replay tab removes the file. Deleting the folder removes everything.
