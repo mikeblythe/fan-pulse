@@ -18,7 +18,8 @@ const VALIDATION = invert(ValidationCode);
 
 const state = {
   config: null,
-  games: new Map(),        // eventId -> { id, label, home, away, date, state }
+  sport: A.sportOf(localStorage.getItem('fp.sport')),
+  games: new Map(),        // eventId -> { id, sport, label, home, away, date, state }
   gameId: '',
   fanTeamId: ARKANSAS,
   summary: null,
@@ -40,6 +41,7 @@ const hms = (d) => `${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds
 const fmtTime = (ms) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
 const fmtDur = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return `${Math.floor(s / 3600)}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}`; };
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const shortPeriod = (s) => String(s || '').replace(/ Half$/, 'H').replace(/ Quarter$/, 'Q').replace(/ Period$/, 'P');
 const tsToNumber = (ts) => (ts == null ? 0 : typeof ts === 'number' ? ts : typeof ts === 'bigint' ? Number(ts) : typeof ts.toNumber === 'function' ? ts.toNumber() : Number(ts));
 
 function showError(msg) {
@@ -59,6 +61,27 @@ function switchView(view) {
   if (view === 'replay') refreshSessions();
 }
 
+// ---------------------------------------------------------------- sport
+function loadSports() {
+  const sel = $('sport-select');
+  sel.innerHTML = Object.entries(A.SPORTS).map(([id, s]) => `<option value="${esc(id)}">${esc(s.name)}</option>`).join('');
+  sel.value = state.sport;
+}
+
+// Labels that change with the sport: the sync button, the feed heading.
+function applySportLabels() {
+  const K = A.kindOf(state.sport);
+  $('feed-label').textContent = K.feed;
+  if (!state.session) $('btn-tip').innerHTML = `${esc(K.start)}! <kbd>T</kbd>`;
+}
+
+$('sport-select').addEventListener('change', (e) => {
+  state.sport = A.sportOf(e.target.value);
+  localStorage.setItem('fp.sport', state.sport);
+  applySportLabels();
+  loadGames();
+});
+
 // ---------------------------------------------------------------- games
 function teamsOf(event) {
   const comp = event.competitions?.[0];
@@ -69,10 +92,10 @@ function teamsOf(event) {
   return { home: pick('home'), away: pick('away'), state: comp?.status?.type?.state || event.status?.type?.state || 'pre' };
 }
 
-function addGame(event) {
+function addGame(event, sport) {
   const { home, away, state: st } = teamsOf(event);
   if (!home || !away) return null;
-  const g = { id: String(event.id), home, away, date: event.date, state: st, label: `${away.abbr} @ ${home.abbr}` };
+  const g = { id: String(event.id), sport, home, away, date: event.date, state: st, label: `${away.abbr} @ ${home.abbr}` };
   state.games.set(g.id, g);
   return g;
 }
@@ -85,12 +108,22 @@ function gameOption(g) {
 }
 
 async function loadGames() {
+  const sport = state.sport;
+  const lg = A.SPORTS[sport];
   const sel = $('game-select');
+  sel.innerHTML = '<option value="">Loading games...</option>';
+  showError('');
   const parts = ['<option value="">No game, just watch my pulse</option>'];
   try {
-    const [sched, board] = await Promise.allSettled([fp.schedule(ARKANSAS), fp.scoreboard(ymd(new Date()))]);
-    if (sched.status === 'fulfilled') {
-      const games = (sched.value.events || []).map(addGame).filter(Boolean);
+    // Arkansas's schedule only exists in the college leagues.
+    const [sched, board] = await Promise.allSettled([
+      lg.college ? fp.schedule(sport, ARKANSAS) : Promise.resolve(null),
+      fp.scoreboard(sport, ymd(new Date())),
+    ]);
+    if (sport !== state.sport) return; // switched sports while this was loading
+    state.games.clear();
+    if (sched.status === 'fulfilled' && sched.value) {
+      const games = (sched.value.events || []).map((e) => addGame(e, sport)).filter(Boolean);
       const live = games.filter((g) => g.state === 'in');
       const next = games.filter((g) => g.state === 'pre').slice(0, 4);
       const recent = games.filter((g) => g.state === 'post').slice(-3).reverse();
@@ -98,12 +131,14 @@ async function loadGames() {
       if (hogs.length) parts.push(`<optgroup label="Arkansas">${hogs.map(gameOption).join('')}</optgroup>`);
     }
     if (board.status === 'fulfilled') {
-      const today = (board.value.events || []).map(addGame).filter(Boolean)
+      const today = (board.value.events || []).map((e) => addGame(e, sport)).filter(Boolean)
         .sort((a, b) => (a.state === 'in' ? -1 : 0) - (b.state === 'in' ? -1 : 0) || a.date.localeCompare(b.date));
       if (today.length) parts.push(`<optgroup label="All of today's games">${today.map(gameOption).join('')}</optgroup>`);
+      else parts.push(`<option value="" disabled>No ${esc(lg.name)} games today</option>`);
     }
-    if (sched.status === 'rejected' && board.status === 'rejected') showError('Could not reach ESPN for the schedule. You can still record without a game.');
+    if (board.status === 'rejected' && (!lg.college || sched.status === 'rejected')) showError('Could not reach ESPN for the schedule. You can still record without a game.');
   } catch (e) {
+    if (sport !== state.sport) return;
     showError(`Schedule failed: ${e.message}`);
   }
   sel.innerHTML = parts.join('');
@@ -119,17 +154,36 @@ function selectGame(id) {
   state.gameId = id;
   state.summary = null;
   const g = state.games.get(id);
-  if (g) state.fanTeamId = [g.home.id, g.away.id].includes(ARKANSAS) ? ARKANSAS : g.home.id;
+  // Default to Arkansas when they're playing, otherwise the home team; "Rooting for" changes it.
+  if (g) state.fanTeamId = g.sport && A.SPORTS[g.sport].college && [g.home.id, g.away.id].includes(ARKANSAS) ? ARKANSAS : g.home.id;
+  renderFanPicker();
   renderBoard();
   renderFeed();
   pollSummary();
 }
 
+function renderFanPicker() {
+  const sel = $('fan-select');
+  const g = state.games.get(state.gameId);
+  if (!g) { sel.innerHTML = '<option value="">--</option>'; sel.disabled = true; return; }
+  sel.innerHTML = [g.away, g.home].map((t) => `<option value="${esc(t.id)}">${esc(t.abbr)}</option>`).join('');
+  sel.value = state.fanTeamId;
+  sel.disabled = !!state.session;
+}
+
+$('fan-select').addEventListener('change', (e) => {
+  state.fanTeamId = e.target.value;
+  renderBoard();
+  renderFeed();
+});
+
 async function pollSummary() {
   if (!state.gameId) return;
   const id = state.gameId;
+  const g = state.games.get(id);
+  if (!g) return;
   try {
-    const s = await fp.summary(id);
+    const s = await fp.summary(g.sport, id);
     if (id !== state.gameId) return;
     state.summary = s;
     renderBoard();
@@ -155,11 +209,12 @@ function renderBoard() {
 function renderFeed() {
   const el = $('feed');
   if (!state.summary) { el.innerHTML = `<li class="muted">${state.gameId ? 'Waiting on ESPN...' : 'No game picked.'}</li>`; return; }
-  const { plays, fanIsHome } = A.normalizePlays(state.summary, state.fanTeamId, 0);
-  const recent = plays.filter((p) => !/subbing (in|out)/i.test(p.text)).slice(-10).reverse();
-  if (!recent.length) { el.innerHTML = '<li class="muted">No plays yet. Tip-off soon.</li>'; return; }
+  const sport = state.games.get(state.gameId)?.sport;
+  const { plays, fanIsHome } = A.normalizePlays(state.summary, state.fanTeamId, 0, sport);
+  const recent = plays.filter((p) => !p.hidden).slice(-10).reverse();
+  if (!recent.length) { el.innerHTML = `<li class="muted">No plays yet. ${esc(A.kindOf(sport).start)} soon.</li>`; return; }
   el.innerHTML = recent.map((p) => `
-    <li><span class="when">${esc(p.periodLabel.replace(/ Half/, 'H'))} ${esc(p.clock)}</span>
+    <li><span class="when">${esc(shortPeriod(p.periodLabel))} ${esc(p.clock)}</span>
     <span class="what ${p.scoring ? 'scoring' : ''} ${p.forFan === false ? 'opp' : 'fan'}">${esc(p.text)}</span>
     <span class="sc">${esc(A.scoreLine(p, fanIsHome))}</span></li>`).join('');
 }
@@ -246,10 +301,10 @@ function newSession() {
   const fan = g ? (g.home.id === state.fanTeamId ? g.home : g.away) : null;
   return {
     id: `${ymd(now)}-${hms(now)}-${g ? g.id : 0}`,
-    version: 1,
+    version: 2, // v2 adds game.sport; v1 files are all men's college basketball
     startedAt: now.toISOString(),
     endedAt: null,
-    game: g ? { eventId: g.id, label: g.label, fanTeamId: state.fanTeamId, fanAbbr: fan?.abbr || '', date: g.date } : { eventId: null, label: 'Free watch', fanTeamId: null },
+    game: g ? { eventId: g.id, sport: g.sport, label: g.label, fanTeamId: state.fanTeamId, fanAbbr: fan?.abbr || '', date: g.date } : { eventId: null, sport: state.sport, label: 'Free watch', fanTeamId: null },
     tipoffTapMs: null,
     marks: [],
     samples: [], // [tMs, pulse, pulseConfidence, breathing]
@@ -334,9 +389,11 @@ async function start() {
   btn.disabled = false;
   $('btn-tip').disabled = false;
   $('btn-tip').classList.remove('done');
-  $('btn-tip').innerHTML = 'Tip-off! <kbd>T</kbd>';
+  $('btn-tip').innerHTML = `${esc(A.kindOf(state.sport).start)}! <kbd>T</kbd>`;
   $('btn-mark').disabled = false;
+  $('sport-select').disabled = true;
   $('game-select').disabled = true;
+  $('fan-select').disabled = true;
   $('camera-select').disabled = true;
   loadCameras().then(() => { $('camera-select').disabled = true; }); // labels appear once camera access is granted
   state.timers.push(setInterval(updateLive, 1000));
@@ -361,8 +418,11 @@ async function stop() {
   btn.disabled = false;
   $('btn-tip').disabled = true;
   $('btn-mark').disabled = true;
+  $('sport-select').disabled = false;
   $('game-select').disabled = false;
+  $('fan-select').disabled = !state.games.get(state.gameId);
   $('camera-select').disabled = false;
+  applySportLabels();
   $('session-clock').textContent = 'Not recording';
   $('bpm').textContent = '--';
   $('bpm-dot').classList.remove('on');
@@ -425,10 +485,12 @@ async function openReplay(id) {
   const session = await fp.loadSession(id);
   let summary = null;
   const eventId = session.game?.eventId;
+  const sport = A.sportOf(session.game?.sport);
   if (eventId) {
-    summary = state.summaryCache.get(eventId) || null;
+    const key = `${sport}:${eventId}`;
+    summary = state.summaryCache.get(key) || null;
     if (!summary) {
-      try { summary = await fp.summary(eventId); state.summaryCache.set(eventId, summary); } catch { summary = null; }
+      try { summary = await fp.summary(sport, eventId); state.summaryCache.set(key, summary); } catch { summary = null; }
     }
   }
   state.replay = { session, summary, result: null, adjustMs: session.adjustMs || 0 };
@@ -448,6 +510,7 @@ function renderReplay() {
   const stat = (k, v, unit = '') => `<div class="stat"><div class="k">${k}</div><div class="v">${v}<small>${unit}</small></div></div>`;
   const n = (v) => (v == null ? '--' : Math.round(v));
   const noTip = summary && session.tipoffTapMs == null;
+  const startWord = A.kindOf(r.sport).start.toLowerCase();
 
   $('breakdown').innerHTML = `
     <div class="bd-head">
@@ -468,7 +531,7 @@ function renderReplay() {
       ${stat('Moments marked', session.marks?.length || 0)}
     </div>
     ${summary ? `<div class="sync-row">
-      <span>TV delay ${noTip ? '(no tip-off tap, so this is a guess)' : 'from your tip-off tap'}:</span>
+      <span>TV delay ${noTip ? `(no ${esc(startWord)} tap, so this is a guess)` : `from your ${esc(startWord)} tap`}:</span>
       <output id="delay-out">${Math.round(r.tvDelayMs / 1000)}s</output>
       <span>Nudge</span><input type="range" id="adjust" min="-120" max="120" step="1" value="${Math.round(adjustMs / 1000)}">
     </div>` : ''}
@@ -495,7 +558,7 @@ function renderReplay() {
     let t;
     adj.addEventListener('input', () => {
       state.replay.adjustMs = +adj.value * 1000;
-      $('delay-out').textContent = `${Math.round((A.tvDelayFromTipoff(summary, session.tipoffTapMs) + state.replay.adjustMs) / 1000)}s`;
+      $('delay-out').textContent = `${Math.round((A.tvDelayFromTipoff(summary, session.tipoffTapMs, session.game?.sport) + state.replay.adjustMs) / 1000)}s`;
       clearTimeout(t);
       t = setTimeout(async () => {
         session.adjustMs = state.replay.adjustMs;
@@ -542,7 +605,7 @@ function marksHtml(r) {
     </li>`).join('')}</ol>`;
 }
 
-// Markers for halves, scoring plays, spikes and marks, drawn on the chart canvas.
+// Markers for periods, scoring plays, spikes and marks, drawn on the chart canvas.
 const markerPlugin = {
   id: 'fpMarkers',
   afterDatasetsDraw(chart, _args, opts) {
@@ -551,7 +614,7 @@ const markerPlugin = {
     if (!r) return;
     const X = (t) => x.getPixelForValue((t - origin) / 60000);
     ctx.save();
-    // half / overtime boundaries
+    // period boundaries (halves, quarters, periods, innings, overtime)
     let prev = null;
     for (const p of r.plays) {
       if (prev != null && p.period !== prev) {
@@ -568,7 +631,7 @@ const markerPlugin = {
       const px = X(p.tv);
       if (px < a.left || px > a.right) continue;
       ctx.fillStyle = p.forFan === false ? '#6b7079' : '#ece6da';
-      const h = p.value === 3 ? 10 : 6;
+      const h = p.big ? 10 : 6;
       ctx.fillRect(px - 1, a.bottom - h - 2, 2, h);
     }
     // your marks
@@ -613,7 +676,7 @@ function drawFullChart(r) {
       layout: { padding: { top: 28 } },
       plugins: { legend: { display: false }, tooltip: { enabled: false }, fpMarkers: { result: r, origin } },
       scales: {
-        x: { type: 'linear', grid: { color: '#1d2128' }, ticks: { color: '#8a8f98', callback: (v) => `${v}m` }, title: { display: true, text: r.plays.length ? 'minutes after tip-off (your TV)' : 'minutes', color: '#8a8f98' } },
+        x: { type: 'linear', grid: { color: '#1d2128' }, ticks: { color: '#8a8f98', callback: (v) => `${v}m` }, title: { display: true, text: r.plays.length ? `minutes after ${A.kindOf(r.sport).start.toLowerCase()} (your TV)` : 'minutes', color: '#8a8f98' } },
         y: { grace: '10%', grid: { color: '#1d2128' }, ticks: { color: '#8a8f98' } },
       },
     },
@@ -651,9 +714,12 @@ $('consent-yes').addEventListener('click', async () => {
 (async function boot() {
   state.config = await fp.config();
   if (!state.config.consent) $('consent').hidden = false;
-  if (!state.config.hasKey) showError('No API key yet. Put SMARTSPECTRA_API_KEY in the .env file (see README), then restart.');
+  loadSports();
+  applySportLabels();
   await loadCameras();
   await loadGames();
+  // loadGames clears the error line, so the missing-key warning goes after it.
+  if (!state.config.hasKey) showError('No API key yet. Put SMARTSPECTRA_API_KEY in the .env file (see README), then restart.');
   // Live score + feed: every 15s during a game, every minute otherwise.
   let tick = 0;
   setInterval(() => {

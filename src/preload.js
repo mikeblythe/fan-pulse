@@ -10,9 +10,9 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('fanPulse', {
   config: () => ipcRenderer.invoke('fp:config'),
   setConsent: (value) => ipcRenderer.invoke('fp:consent', !!value),
-  schedule: (teamId) => ipcRenderer.invoke('fp:schedule', teamId),
-  scoreboard: (yyyymmdd) => ipcRenderer.invoke('fp:scoreboard', yyyymmdd),
-  summary: (eventId) => ipcRenderer.invoke('fp:summary', eventId),
+  schedule: (sport, teamId) => ipcRenderer.invoke('fp:schedule', sport, teamId),
+  scoreboard: (sport, yyyymmdd) => ipcRenderer.invoke('fp:scoreboard', sport, yyyymmdd),
+  summary: (sport, eventId) => ipcRenderer.invoke('fp:summary', sport, eventId),
   saveSession: (id, data) => ipcRenderer.invoke('fp:session-save', id, data),
   listSessions: () => ipcRenderer.invoke('fp:session-list'),
   loadSession: (id) => ipcRenderer.invoke('fp:session-load', id),

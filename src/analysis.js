@@ -105,69 +105,257 @@ function findSpikes(series, { top = 5, minRise = 4, minGapMs = 90000, peakRadius
   return picked;
 }
 
+// ---- sports -----------------------------------------------------------------
+
+// Every league Fan Pulse can follow, keyed by ESPN's league slug. `groups`
+// narrows college scoreboards to Division I (basketball) and FBS (football).
+const SPORTS = {
+  'mens-college-basketball': { name: "Men's college basketball", path: 'basketball/mens-college-basketball', kind: 'basketball', groups: '50', college: true },
+  'womens-college-basketball': { name: "Women's college basketball", path: 'basketball/womens-college-basketball', kind: 'basketball', groups: '50', college: true },
+  nba: { name: 'NBA', path: 'basketball/nba', kind: 'basketball' },
+  wnba: { name: 'WNBA', path: 'basketball/wnba', kind: 'basketball' },
+  'college-football': { name: 'College football', path: 'football/college-football', kind: 'football', groups: '80', college: true },
+  nfl: { name: 'NFL', path: 'football/nfl', kind: 'football' },
+  nhl: { name: 'NHL', path: 'hockey/nhl', kind: 'hockey' },
+  mlb: { name: 'MLB', path: 'baseball/mlb', kind: 'baseball' },
+  'eng.1': { name: 'Premier League', path: 'soccer/eng.1', kind: 'soccer' },
+  'usa.1': { name: 'MLS', path: 'soccer/usa.1', kind: 'soccer' },
+  'uefa.champions': { name: 'Champions League', path: 'soccer/uefa.champions', kind: 'soccer' },
+};
+// Sessions recorded before multi-sport support have no sport and were all men's hoops.
+const DEFAULT_SPORT = 'mens-college-basketball';
+const sportOf = (id) => (Object.prototype.hasOwnProperty.call(SPORTS, id) ? id : DEFAULT_SPORT);
+
+// How each sport's plays are judged when explaining a spike.
+// noise / noiseType: filler that never explains a spike (matched on text / play type).
+// hot: plays that tend to get a reaction. scoreBonus: weight of a score, higher
+// where scores are rare. big: the scores drawn as tall ticks on the charts.
+const KINDS = {
+  basketball: {
+    start: 'Tip-off', feed: 'On the floor', scoreBonus: 1,
+    noise: /subbing (in|out)|^end of|timeout$/i,
+    feedHide: /subbing (in|out)/i,
+    hot: /dunk|block|steal|turnover|foul|alley|tip/i,
+    big: (p) => p.value === 3,
+  },
+  football: {
+    start: 'Kickoff', feed: 'On the field', scoreBonus: 2,
+    noiseType: /timeout|two-minute warning|end period|end of (half|game)|coin toss/i,
+    noise: /timeout|two-minute warning/i,
+    hot: /intercept|fumble|sack|touchdown|field goal|blocked|safety|4th|fourth down|onside/i,
+    big: (p) => p.value >= 6,
+  },
+  hockey: {
+    start: 'Puck drop', feed: 'On the ice', scoreBonus: 3,
+    noiseType: /^(face ?off|stoppage|period start|period end|end of game)$/i,
+    hot: /shot|save|hit|penalty|hooking|tripping|slashing|roughing|interference|fight|giveaway|takeaway|blocked/i,
+    big: (p) => p.scoring,
+  },
+  baseball: {
+    start: 'First pitch', feed: 'On the field', scoreBonus: 2,
+    // ESPN sends every pitch; the at-bat result ("struck out swinging") is the real play.
+    noiseType: /^(start|end) (batter\/pitcher|inning)$/i,
+    noise: /^pitch \d+ :| relieved | hit for | ran for |^[^,]+ (in|at) (left|center|right) field\.$|^[^,]+ (at|to) (first|second|third) base\.$|^[^,]+ (at|to) (shortstop|catcher|pitcher)\.$/i,
+    hot: /homer|home run|grand slam|struck out|double play|triple play|doubled|tripled|error|stole|caught stealing|wild pitch/i,
+    big: (p) => /homer|home run|grand slam/i.test(p.text),
+  },
+  soccer: {
+    start: 'Kickoff', feed: 'On the pitch', scoreBonus: 3,
+    noiseType: /^(substitution|start delay|end delay)$/i,
+    noise: /^lineups|half (extra time )?(begins|ends)|^match ends|delay (in match|over)|^substitution|added time/i,
+    hot: /attempt saved|saved|hits the|missed|penalty|var |red card|own goal|yellow card/i,
+    big: (p) => p.scoring,
+  },
+};
+const kindOf = (sport) => KINDS[SPORTS[sportOf(sport)].kind];
+
 // ---- play-by-play ---------------------------------------------------------
 
-// Normalizes an ESPN summary into plays with a "time you saw it on TV".
-// tvDelayMs = how far your screen ran behind ESPN's real-time clock.
-function normalizePlays(summary, fanTeamId, tvDelayMs) {
-  const comp = summary?.header?.competitions?.[0];
-  const home = comp?.competitors?.find((c) => c.homeAway === 'home');
-  const fanIsHome = home ? String(home.team?.id ?? home.id) === String(fanTeamId) : true;
-  const wp = new Map((summary?.winprobability || []).map((w) => [String(w.playId), w.homeWinPercentage]));
-  const plays = [];
-  let prevWp = null;
+const clean = (s) => String(s || '').replace(/\s*\n\s*/g, ' ').trim();
+const idOf = (team) => (team?.id != null ? String(team.id) : null);
+
+// Basketball, hockey and baseball: ESPN's flat `plays` list.
+function rowsFromPlays(summary, kindName) {
+  const rows = [];
   for (const p of summary?.plays || []) {
     if (!p.wallclock) continue;
     const wall = Date.parse(p.wallclock);
     if (Number.isNaN(wall)) continue;
-    const h = wp.get(String(p.id));
+    let periodLabel = p.period?.displayValue || '';
+    let clock = p.clock?.displayValue || '';
+    if (kindName === 'baseball') {
+      periodLabel = `${p.period?.type || ''} ${periodLabel.replace(/ Inning$/, '')}`.trim();
+      clock = p.outs != null ? `${p.outs} out` : '';
+    }
+    rows.push({
+      id: String(p.id), wall, text: clean(p.text), short: p.shortDescription || p.type?.text || '', type: p.type?.text || '',
+      period: p.period?.number ?? null, periodLabel, clock,
+      scoring: !!p.scoringPlay, value: p.scoreValue || 0,
+      awayScore: p.awayScore, homeScore: p.homeScore, teamId: idOf(p.team), turnover: false,
+    });
+  }
+  return rows;
+}
+
+// Football: plays live inside drives and carry no point value, so points and
+// the scoring side come from how the score moved.
+function rowsFromDrives(summary, homeId, awayId) {
+  const drives = [...(summary?.drives?.previous || [])];
+  if (summary?.drives?.current) drives.push(summary.drives.current);
+  const seen = new Set();
+  const rows = [];
+  let prevH = 0, prevA = 0;
+  // ESPN sometimes posts the new score on the play logged just before the
+  // score itself (a timeout ahead of the touchdown), so a score change on a
+  // play not flagged as scoring is held and credited to the next flagged one.
+  let pending = 0, pendingTeam = null;
+  for (const d of drives) {
+    for (const p of d.plays || []) {
+      if (!p.wallclock || seen.has(String(p.id))) continue;
+      const wall = Date.parse(p.wallclock);
+      if (Number.isNaN(wall)) continue;
+      seen.add(String(p.id));
+      const h = typeof p.homeScore === 'number' ? p.homeScore : prevH;
+      const a = typeof p.awayScore === 'number' ? p.awayScore : prevA;
+      const delta = Math.max(0, (h - prevH) + (a - prevA));
+      const deltaTeam = delta > 0 ? (h > prevH ? homeId : awayId) : null;
+      const scoring = !!p.scoringPlay;
+      let value = 0, teamId = idOf(d.team);
+      if (scoring) {
+        value = delta + pending;
+        teamId = deltaTeam || pendingTeam || teamId;
+        pending = 0; pendingTeam = null;
+      } else if (delta > 0) {
+        pending += delta; pendingTeam = deltaTeam;
+      }
+      rows.push({
+        id: String(p.id), wall, text: clean(p.text), short: p.type?.text || '', type: p.type?.text || '',
+        period: p.period?.number ?? null, periodLabel: p.period?.number ? `Q${p.period.number}` : '', clock: p.clock?.displayValue || '',
+        scoring, value, awayScore: a, homeScore: h, teamId, turnover: !!p.isTurnover,
+      });
+      prevH = h; prevA = a;
+    }
+  }
+  return rows;
+}
+
+// Soccer: keyEvents (goals, cards, subs) carry real timestamps but are sparse.
+// The commentary adds shots, saves and near misses with only the match clock,
+// so each line gets timed from its half's kickoff timestamp. Match clock
+// seconds track real time inside a half, so this lands within a few seconds.
+function rowsFromSoccer(summary, homeId) {
+  const keyEvents = summary?.keyEvents || [];
+  const byId = new Map(keyEvents.map((e) => [String(e.id), e]));
+  // Each half's anchor is its earliest timestamped event (the kickoff or restart).
+  const anchors = {};
+  for (const e of keyEvents) {
+    const n = e.period?.number;
+    if (n == null || !e.wallclock) continue;
+    const wall = Date.parse(e.wallclock);
+    if (!Number.isNaN(wall) && (!anchors[n] || wall < anchors[n].wall)) anchors[n] = { wall, clock: e.clock?.value || 0 };
+  }
+  const halfLabel = (n) => (n === 1 ? '1st Half' : n === 2 ? '2nd Half' : 'Extra Time');
+  const rows = [];
+  const used = new Set();
+  let period = 0;
+  const commentary = (summary?.commentary || []).slice().sort((x, y) => (x.sequence ?? 0) - (y.sequence ?? 0));
+  for (const c of commentary) {
+    const text = clean(c.text);
+    if (/(half|extra time)[^.]*begins/i.test(text)) period++;
+    if (period === 0) continue;
+    const linked = byId.get(String(c.play?.id ?? ''));
+    let wall = null;
+    if (linked?.wallclock) {
+      wall = Date.parse(linked.wallclock);
+      used.add(String(linked.id));
+    } else if (/^(goal!|own goal)/i.test(text)) {
+      continue; // its keyEvent is added below with the team attached
+    } else {
+      const a = anchors[period];
+      if (!a || c.time?.value == null) continue;
+      wall = Math.max(a.wall, a.wall + (c.time.value - a.clock) * 1000);
+    }
+    if (wall == null || Number.isNaN(wall)) continue;
+    rows.push({
+      id: linked ? String(linked.id) : `c${c.sequence}`, wall, text, short: linked?.shortText || '', type: linked?.type?.text || '',
+      period, periodLabel: halfLabel(period), clock: c.time?.displayValue || '',
+      scoring: !!linked?.scoringPlay && !linked.shootout, teamId: idOf(linked?.team), turnover: false,
+    });
+  }
+  for (const e of keyEvents) {
+    if (used.has(String(e.id)) || !e.wallclock || !(e.text || e.scoringPlay)) continue;
+    const wall = Date.parse(e.wallclock);
+    if (Number.isNaN(wall)) continue;
+    rows.push({
+      id: String(e.id), wall, text: clean(e.text || e.shortText || e.type?.text), short: e.shortText || '', type: e.type?.text || '',
+      period: e.period?.number ?? null, periodLabel: halfLabel(e.period?.number), clock: e.clock?.displayValue || '',
+      scoring: !!e.scoringPlay && !e.shootout, teamId: idOf(e.team), turnover: false,
+    });
+  }
+  rows.sort((x, y) => x.wall - y.wall);
+  let h = 0, a = 0;
+  for (const r of rows) {
+    if (r.scoring) { if (r.teamId === homeId) h++; else a++; }
+    r.homeScore = h; r.awayScore = a; r.value = r.scoring ? 1 : 0;
+  }
+  return rows;
+}
+
+// Normalizes an ESPN summary into plays with a "time you saw it on TV".
+// tvDelayMs = how far your screen ran behind ESPN's real-time clock.
+function normalizePlays(summary, fanTeamId, tvDelayMs, sport = DEFAULT_SPORT) {
+  const kindName = SPORTS[sportOf(sport)].kind;
+  const K = KINDS[kindName];
+  const comp = summary?.header?.competitions?.[0];
+  const home = comp?.competitors?.find((c) => c.homeAway === 'home');
+  const away = comp?.competitors?.find((c) => c.homeAway === 'away');
+  const homeId = home ? String(home.team?.id ?? home.id) : null;
+  const awayId = away ? String(away.team?.id ?? away.id) : null;
+  const fanIsHome = homeId != null ? homeId === String(fanTeamId) : true;
+  const rows = kindName === 'football' ? rowsFromDrives(summary, homeId, awayId)
+    : kindName === 'soccer' ? rowsFromSoccer(summary, homeId)
+    : rowsFromPlays(summary, kindName);
+  const wp = new Map((summary?.winprobability || []).map((w) => [String(w.playId), w.homeWinPercentage]));
+  const plays = [];
+  let prevWp = null;
+  for (const r of rows) {
+    const h = wp.get(r.id);
     const fanWp = h == null ? null : (fanIsHome ? h : 1 - h);
     const swing = fanWp != null && prevWp != null ? fanWp - prevWp : 0;
     if (fanWp != null) prevWp = fanWp;
+    const noise = !!((K.noise && K.noise.test(r.text)) || (K.noiseType && K.noiseType.test(r.type)));
+    const hot = K.hot.test(r.text);
+    const big = r.scoring && K.big(r);
     plays.push({
-      id: String(p.id),
-      wall,
-      tv: wall + tvDelayMs,
-      text: (p.text || '').replace(/\s*\n\s*/g, ' '),
-      short: p.shortDescription || p.type?.text || '',
-      period: p.period?.number ?? null,
-      periodLabel: p.period?.displayValue || '',
-      clock: p.clock?.displayValue || '',
-      scoring: !!p.scoringPlay,
-      value: p.scoreValue || 0,
-      awayScore: p.awayScore, homeScore: p.homeScore,
-      teamId: p.team?.id != null ? String(p.team.id) : null,
-      forFan: p.team?.id != null ? String(p.team.id) === String(fanTeamId) : null,
-      fanWp, swing,
+      ...r,
+      tv: r.wall + tvDelayMs,
+      forFan: r.teamId != null ? r.teamId === String(fanTeamId) : null,
+      fanWp, swing, noise, big,
+      hidden: K.feedHide ? K.feedHide.test(r.text) : noise,
+      bonus: (r.scoring ? K.scoreBonus + (big ? 0.5 : 0) : 0) + (hot ? 0.4 : 0) + (r.turnover ? 0.6 : 0),
     });
   }
   return { plays, fanIsHome };
 }
 
-// The first play of the game (the opening tip) on ESPN's clock.
-function gameStartWall(summary) {
-  for (const p of summary?.plays || []) {
-    if (p.wallclock && (p.period?.number ?? 1) === 1) return Date.parse(p.wallclock);
-  }
-  return null;
+// The first play of the game (opening tip, kickoff, puck drop, first pitch) on ESPN's clock.
+function gameStartWall(summary, sport = DEFAULT_SPORT) {
+  const { plays } = normalizePlays(summary, null, 0, sport);
+  return plays.length ? plays[0].wall : null;
 }
 
-// Tap the sync button when you see the opening tip; the gap to ESPN's
-// timestamp for that tip is your broadcast delay.
-function tvDelayFromTipoff(summary, tipoffTapMs) {
-  const start = gameStartWall(summary);
+// Tap the sync button when you see the game start; the gap to ESPN's
+// timestamp for that moment is your broadcast delay.
+function tvDelayFromTipoff(summary, tipoffTapMs, sport = DEFAULT_SPORT) {
+  const start = gameStartWall(summary, sport);
   if (start == null || tipoffTapMs == null) return 0;
   return tipoffTapMs - start;
 }
 
-const NOISE = /subbing (in|out)|^end of|timeout$/i;
-
 function scorePlay(play, momentMs, idealLagMs) {
-  if (NOISE.test(play.text)) return 0;
-  let s = 1;
-  if (play.scoring) s += 1 + (play.value === 3 ? 0.5 : 0);
+  if (play.noise) return 0;
+  let s = 1 + (play.bonus || 0);
   if (play.swing) s += Math.min(3, Math.abs(play.swing) * 25);
-  if (/dunk|block|steal|turnover|foul|alley|tip/i.test(play.text)) s += 0.4;
   const lag = momentMs - play.tv;
   const prox = Math.max(0.25, 1 - Math.abs(lag - idealLagMs) / 45000);
   return s * prox;
@@ -194,9 +382,10 @@ function scoreLine(play, fanIsHome) {
 
 // Full post-game breakdown.
 function analyze(session, summary, { adjustMs = 0 } = {}) {
+  const sport = sportOf(session.game?.sport);
   const series = toSeries(session.samples);
-  const tvDelayMs = tvDelayFromTipoff(summary, session.tipoffTapMs) + adjustMs;
-  const { plays, fanIsHome } = summary ? normalizePlays(summary, session.game?.fanTeamId, tvDelayMs) : { plays: [], fanIsHome: true };
+  const tvDelayMs = tvDelayFromTipoff(summary, session.tipoffTapMs, sport) + adjustMs;
+  const { plays, fanIsHome } = summary ? normalizePlays(summary, session.game?.fanTeamId, tvDelayMs, sport) : { plays: [], fanIsHome: true };
 
   const gameFrom = plays.length ? plays[0].tv : null;
   const gameTo = plays.length ? plays[plays.length - 1].tv : null;
@@ -232,7 +421,7 @@ function analyze(session, summary, { adjustMs = 0 } = {}) {
   }
 
   return {
-    series, plays, fanIsHome, tvDelayMs, spikes, marks, calm,
+    sport, series, plays, fanIsHome, tvDelayMs, spikes, marks, calm,
     stats: {
       avg: mean(inGame),
       peak: inGame.length ? Math.max(...inGame) : null,
@@ -245,6 +434,7 @@ function analyze(session, summary, { adjustMs = 0 } = {}) {
 
 module.exports = {
   PULSE_MIN, PULSE_RELIABLE_MAX, PULSE_MAX,
+  SPORTS, KINDS, DEFAULT_SPORT, sportOf, kindOf,
   median, mean, toSeries, baselineAt, findSpikes,
   normalizePlays, gameStartWall, tvDelayFromTipoff, scorePlay, playsForMoment, scoreLine, analyze,
 };

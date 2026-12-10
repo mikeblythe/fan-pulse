@@ -136,3 +136,150 @@ test('analyze still works with no play-by-play (vitals only)', () => {
   assert.equal(r.plays.length, 0);
   assert.equal(r.spikes[0].headline, null);
 });
+
+// ---- multi-sport: fixtures follow the shapes ESPN returns for each league ----
+
+const header = (homeId, awayId) => ({ competitions: [{ competitors: [
+  { homeAway: 'home', team: { id: homeId, abbreviation: 'HOM' } },
+  { homeAway: 'away', team: { id: awayId, abbreviation: 'AWY' } },
+] }] });
+const at = (s) => new Date(T0 + s * 1000).toISOString();
+
+test('sportOf falls back to men\'s college basketball for old or unknown sessions', () => {
+  assert.equal(A.sportOf(undefined), 'mens-college-basketball');
+  assert.equal(A.sportOf('cricket'), 'mens-college-basketball');
+  assert.equal(A.sportOf('__proto__'), 'mens-college-basketball');
+  assert.equal(A.sportOf('nfl'), 'nfl');
+  assert.equal(A.kindOf('eng.1').start, 'Kickoff');
+  for (const s of Object.values(A.SPORTS)) assert.ok(A.KINDS[s.kind], `${s.name} has a kind`);
+});
+
+test('an old session with no sport still analyzes as basketball', () => {
+  const { samples } = fakeSamples();
+  const r = A.analyze({ samples, tipoffTapMs: T0 + DELAY, marks: [], game: { fanTeamId: '8' } }, fakeSummary());
+  assert.equal(r.sport, 'mens-college-basketball');
+  assert.match(r.spikes[0].headline.text, /Dunk/);
+});
+
+function footballSummary() {
+  return {
+    header: header('1', '2'),
+    winprobability: [],
+    drives: { previous: [
+      { team: { id: '2' }, plays: [
+        { id: 'k', text: 'Kickoff 65 yards', type: { text: 'Kickoff' }, wallclock: at(0), period: { number: 1 }, clock: { displayValue: '15:00' }, homeScore: 0, awayScore: 0 },
+        { id: 'i', text: 'Pass intercepted by J.Smith', type: { text: 'Pass Interception Return' }, wallclock: at(40), period: { number: 1 }, clock: { displayValue: '14:20' }, homeScore: 0, awayScore: 0, isTurnover: true },
+      ] },
+      { team: { id: '1' }, plays: [
+        // ESPN posted the new score on the timeout logged just before the touchdown.
+        { id: 't', text: 'Timeout Home, clock 01:50', type: { text: 'Timeout' }, wallclock: at(100), period: { number: 1 }, clock: { displayValue: '1:50' }, homeScore: 7, awayScore: 0 },
+        { id: 'td', text: 'Rush for 9 yards, TOUCHDOWN', type: { text: 'Rushing Touchdown' }, wallclock: at(120), period: { number: 1 }, clock: { displayValue: '1:48' }, homeScore: 7, awayScore: 0, scoringPlay: true },
+      ] },
+    ] },
+  };
+}
+
+test('football reads plays out of drives and credits a score to the right play', () => {
+  const { plays } = A.normalizePlays(footballSummary(), '1', 0, 'nfl');
+  assert.equal(plays.length, 4);
+  const timeout = plays.find((p) => p.id === 't');
+  const td = plays.find((p) => p.id === 'td');
+  assert.equal(timeout.scoring, false);
+  assert.equal(timeout.noise, true);
+  assert.equal(td.scoring, true);
+  assert.equal(td.value, 7);
+  assert.equal(td.big, true);
+  assert.equal(td.forFan, true);
+  assert.equal(plays.find((p) => p.id === 'i').turnover, true);
+  assert.equal(A.gameStartWall(footballSummary(), 'nfl'), T0);
+});
+
+test('football: the touchdown wins the moment over the timeout before it', () => {
+  const { plays } = A.normalizePlays(footballSummary(), '1', 0, 'nfl');
+  const { headline } = A.playsForMoment(plays, T0 + 130000);
+  assert.equal(headline.id, 'td');
+});
+
+function soccerSummary() {
+  return {
+    header: header('368', '370'),
+    keyEvents: [
+      { id: 'ko', type: { text: 'Kickoff' }, period: { number: 1 }, clock: { value: 0 }, wallclock: at(0) },
+      { id: 'g1', type: { text: 'Goal' }, text: 'Goal! Home 1, Away 0. Barry (Home) shot.', period: { number: 1 }, clock: { value: 1117, displayValue: "19'" }, scoringPlay: true, team: { id: '368' }, wallclock: at(1117) },
+      { id: 'g2', type: { text: 'Goal' }, text: 'Goal! Home 1, Away 1. Tete (Away) header.', period: { number: 2 }, clock: { value: 3000, displayValue: "50'" }, scoringPlay: true, team: { id: '370' }, wallclock: at(4000) },
+      { id: 'h2', type: { text: 'Start 2nd Half' }, period: { number: 2 }, clock: { value: 2700 }, wallclock: at(3700) },
+    ],
+    commentary: [
+      { sequence: 0, time: { value: 0 }, text: 'Lineups are announced and players are warming up.' },
+      { sequence: 1, time: { value: 0 }, text: 'First Half begins.' },
+      { sequence: 2, time: { value: 600, displayValue: "10'" }, text: 'Attempt saved. Muniz (Away) right footed shot is saved.' },
+      { sequence: 3, time: { value: 1117, displayValue: "19'" }, text: 'Goal! Home 1, Away 0. Barry (Home) shot.', play: { id: 'g1' } },
+      { sequence: 4, time: { value: 2800, displayValue: "45'+2'" }, text: 'First Half ends, Home 1, Away 0.' },
+      { sequence: 5, time: { value: 2700, displayValue: "45'" }, text: 'Second Half begins Home 1, Away 0.' },
+      { sequence: 6, time: { value: 2900, displayValue: "48'" }, text: 'Attempt missed. Larsson (Away) shot misses to the left.' },
+      { sequence: 7, time: { value: 3000, displayValue: "50'" }, text: 'Goal! Home 1, Away 1. Tete (Away) header.' }, // not linked: keyEvent g2 carries it
+    ],
+  };
+}
+
+test('soccer times commentary from each half\'s kickoff and keeps goals once', () => {
+  const { plays } = A.normalizePlays(soccerSummary(), '368', 0, 'eng.1');
+  const save = plays.find((p) => /Attempt saved/.test(p.text));
+  assert.equal(save.wall, T0 + 600000, 'first half: kickoff time + match clock');
+  const miss = plays.find((p) => /Attempt missed/.test(p.text));
+  assert.equal(miss.wall, T0 + 3700000 + 200000, 'second half: restart time + clock past 45:00');
+  assert.equal(plays.filter((p) => /^Goal!/.test(p.text)).length, 2, 'no duplicate goals');
+  const g2 = plays.find((p) => p.id === 'g2');
+  assert.equal(g2.forFan, false);
+  assert.equal(g2.homeScore, 1);
+  assert.equal(g2.awayScore, 1);
+  assert.equal(A.scoreLine(g2, true), '1-1');
+  assert.ok(plays.find((p) => /Lineups/.test(p.text)) == null, 'pre-match lines dropped');
+  assert.equal(A.gameStartWall(soccerSummary(), 'eng.1'), T0);
+});
+
+test('soccer: a goal outranks a save in the same window', () => {
+  const { plays } = A.normalizePlays(soccerSummary(), '368', 0, 'eng.1');
+  const { headline } = A.playsForMoment(plays, T0 + 1127000, { beforeMs: 600000 });
+  assert.equal(headline.id, 'g1');
+});
+
+function baseballSummary() {
+  const p = (id, s, type, text, extra = {}) => ({ id, wallclock: at(s), type: { text: type }, text, period: { type: 'Bottom', number: 9, displayValue: '9th Inning' }, outs: 2, homeScore: 1, awayScore: 1, team: { id: '30' }, ...extra });
+  return {
+    header: header('30', '8'),
+    plays: [
+      p('a', 0, 'Start Inning', 'Bottom of the 9th inning'),
+      p('b', 10, 'Start Batter/Pitcher', 'Megill pitches to Simpson'),
+      p('c', 20, 'Ball', 'Pitch 1 : Ball 1'),
+      p('d', 40, 'Home Run', 'Pitch 2 : Ball In Play'),
+      p('e', 41, 'Play Result', 'Simpson homered to left (402 feet).', { scoringPlay: true, scoreValue: 1, homeScore: 2 }),
+      p('f', 60, 'Play Result', 'Uribe relieved Romero'),
+    ],
+  };
+}
+
+test('baseball skips pitch-by-pitch filler and keeps the at-bat result', () => {
+  const { plays } = A.normalizePlays(baseballSummary(), '30', 0, 'mlb');
+  const byId = Object.fromEntries(plays.map((p) => [p.id, p]));
+  for (const id of ['a', 'b', 'c', 'd', 'f']) assert.equal(byId[id].noise, true, `${id} is filler`);
+  assert.equal(byId.e.noise, false);
+  assert.equal(byId.e.big, true, 'a homer is a big score');
+  assert.equal(byId.e.periodLabel, 'Bottom 9th');
+  assert.equal(byId.e.clock, '2 out');
+  const { headline } = A.playsForMoment(plays, T0 + 50000);
+  assert.equal(headline.id, 'e');
+});
+
+test('hockey ignores faceoffs and ranks a goal over a shot', () => {
+  const p = (id, s, type, text, extra = {}) => ({ id, wallclock: at(s), type: { text: type }, text, period: { number: 1, displayValue: '1st' }, clock: { displayValue: '10:00' }, homeScore: 0, awayScore: 0, team: { id: '11' }, ...extra });
+  const summary = { header: header('11', '5'), plays: [
+    p('f', 0, 'Face Off', 'Copp faceoff won against Hischier'),
+    p('s', 15, 'Shot', 'Gritsyuk shot saved by Talbot'),
+    p('g', 30, 'Goal', 'Hischier Goal (15) Slap Shot', { scoringPlay: true, scoreValue: 1, homeScore: 1 }),
+  ] };
+  const { plays } = A.normalizePlays(summary, '11', 0, 'nhl');
+  assert.equal(plays[0].noise, true);
+  assert.equal(plays[2].big, true);
+  assert.equal(A.playsForMoment(plays, T0 + 40000).headline.id, 'g');
+});

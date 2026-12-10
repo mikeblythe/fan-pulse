@@ -72,7 +72,7 @@ function drawCard(canvas, { session, summary, result: r, gameClockAt }) {
     for (const p of r.plays) {
       if (!p.scoring || p.tv < t0 || p.tv > t1) continue;
       ctx.fillStyle = p.forFan === false ? '#4a4f58' : C.text;
-      ctx.fillRect(X(p.tv) - 1, box.y + box.h - (p.value === 3 ? 12 : 7), 2, p.value === 3 ? 12 : 7);
+      ctx.fillRect(X(p.tv) - 1, box.y + box.h - (p.big ? 12 : 7), 2, p.big ? 12 : 7);
     }
     // fill + line
     ctx.beginPath();

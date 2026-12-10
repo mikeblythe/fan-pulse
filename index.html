@@ -38,14 +38,22 @@
         <span id="session-clock" class="muted">Not recording</span>
       </div>
       <div class="chart-box"><canvas id="live-chart"></canvas></div>
-      <h2 class="feed-title">On the floor <small class="muted">ESPN feed, runs a little behind TV</small></h2>
+      <h2 class="feed-title"><span id="feed-label">On the floor</span> <small class="muted">ESPN feed, runs a little behind TV</small></h2>
       <ol id="feed" class="feed"><li class="muted">Plays show up here once a game is picked.</li></ol>
     </section>
 
     <footer class="controls">
-      <label class="pick">
+      <label class="pick sport">
+        <span>Sport</span>
+        <select id="sport-select"></select>
+      </label>
+      <label class="pick game">
         <span>Game</span>
         <select id="game-select"><option value="">Loading games...</option></select>
+      </label>
+      <label class="pick fan">
+        <span>Rooting for</span>
+        <select id="fan-select" disabled><option value="">--</option></select>
       </label>
       <label class="pick cam">
         <span>Camera</span>

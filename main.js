@@ -6,8 +6,15 @@ const fs = require('fs');
 const path = require('path');
 const { app, BrowserWindow, session, ipcMain, dialog } = require('electron');
 const { bindSmartSpectraIpc } = require('@smartspectra/node-sdk/main');
+const { SPORTS } = require('./src/analysis.js');
 
-const ESPN = 'https://site.api.espn.com/apis/site/v2/sports/basketball/mens-college-basketball';
+const ESPN = 'https://site.api.espn.com/apis/site/v2/sports/';
+
+// Only leagues on the SPORTS list ever reach ESPN; anything else is refused.
+function league(sport) {
+  if (!Object.prototype.hasOwnProperty.call(SPORTS, sport)) throw new Error('bad sport');
+  return SPORTS[sport];
+}
 
 // ---- config ---------------------------------------------------------------
 // The API key lives in a local .env file next to the app (git-ignored) or in
@@ -58,17 +65,20 @@ function registerIpc() {
   });
   ipcMain.handle('fp:consent', (_e, value) => writeSettings({ consent: value ? new Date().toISOString() : null }).consent);
 
-  ipcMain.handle('fp:schedule', (_e, teamId) => {
+  ipcMain.handle('fp:schedule', (_e, sport, teamId) => {
+    const lg = league(sport);
     if (!/^[0-9]{1,6}$/.test(String(teamId))) throw new Error('bad team id');
-    return espn(`${ESPN}/teams/${teamId}/schedule`);
+    return espn(`${ESPN}${lg.path}/teams/${teamId}/schedule`);
   });
-  ipcMain.handle('fp:scoreboard', (_e, yyyymmdd) => {
+  ipcMain.handle('fp:scoreboard', (_e, sport, yyyymmdd) => {
+    const lg = league(sport);
     if (!/^[0-9]{8}$/.test(String(yyyymmdd))) throw new Error('bad date');
-    return espn(`${ESPN}/scoreboard?dates=${yyyymmdd}&groups=50&limit=400`);
+    return espn(`${ESPN}${lg.path}/scoreboard?dates=${yyyymmdd}${lg.groups ? `&groups=${lg.groups}` : ''}&limit=400`);
   });
-  ipcMain.handle('fp:summary', (_e, eventId) => {
+  ipcMain.handle('fp:summary', (_e, sport, eventId) => {
+    const lg = league(sport);
     if (!/^[0-9]{1,12}$/.test(String(eventId))) throw new Error('bad event id');
-    return espn(`${ESPN}/summary?event=${eventId}`);
+    return espn(`${ESPN}${lg.path}/summary?event=${eventId}`);
   });
 
   ipcMain.handle('fp:session-save', (_e, id, data) => {

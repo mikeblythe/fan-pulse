@@ -151,13 +151,16 @@ small { font-weight: 400; }
 
 .controls {
   grid-column: 1 / -1;
-  display: flex; align-items: center; gap: 12px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px;
   padding: 12px 22px;
   border-top: 1px solid var(--rule);
   background: var(--floor-2);
 }
-.pick { display: flex; align-items: center; gap: 10px; margin-right: auto; }
-.pick.cam { margin-right: 0; }
+.pick { display: flex; align-items: center; gap: 10px; }
+.pick.game { margin-right: auto; }
+.pick.game select { min-width: 260px; }
+.pick.sport select { min-width: 0; width: 200px; }
+.pick.fan select { min-width: 0; width: 110px; }
 .pick.cam select { min-width: 170px; max-width: 220px; }
 .pick span { font: 500 13px var(--display); text-transform: uppercase; letter-spacing: 0.14em; color: var(--muted); }
 select {
